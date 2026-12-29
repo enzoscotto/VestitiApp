@@ -79,6 +79,15 @@ export function outfitInput(canvas) {
   return toTensor(resize(canvas, r(canvas.width), r(canvas.height)), [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]);
 }
 
+/** Copy of the photo to keep on the phone, to pick colors from it later. */
+export async function photoBlob(canvas, side = 800) {
+  const k = Math.min(1, side / Math.max(canvas.width, canvas.height));
+  const c = resize(canvas, Math.round(canvas.width * k), Math.round(canvas.height * k));
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  release(c);
+  return blob;
+}
+
 export function thumbnail(canvas, side = 240) {
   const k = Math.min(1, side / Math.max(canvas.width, canvas.height));
   const c = resize(canvas, Math.round(canvas.width * k), Math.round(canvas.height * k));

@@ -74,46 +74,115 @@ function garmentMask(lab, w, h) {
   return out;
 }
 
+/** Standard shade of each color name, used when the photos do not show it. */
+export const PALETTE = {
+  Nero: '#1b1a1c', Grigio: '#8a8a8c', Bianco: '#f6f5f2', Beige: '#d8c4a4', Marrone: '#6b4730', Rosso: '#c22130', Bordeaux: '#64152a', Rosa: '#eeafc0',
+  Arancione: '#e87c22', Giallo: '#efcf39', Verde: '#3f7d4b', Azzurro: '#98c3ea', Blu: '#2a55a8', 'Blu scuro': '#1b2446', Viola: '#6f3f98',
+};
+export const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+export const rgbToHex = rgb => '#' + rgb.map(v => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('');
+export const nameOfHex = hex => colorName(rgbToOklab(...hexToRgb(hex)));
+
 /**
  * @param {Uint8ClampedArray} rgba pixels of a small image (max side about 160)
- * @param {{piece?: boolean}} opt piece: the image is already cropped on the garment, so only its center is read
- * @returns {{main:string, others:string[], swatch:string, share:number}}
+ * @param {{piece?: boolean, detail?: boolean}} opt piece: cropped on the garment, only its center is read;
+ *   detail: a close-up, everything in the frame is garment
+ * @returns {{main:string, others:string[], swatch:string, colors:object[], shades:object[]}}
+ *   colors: the names found, each with a shade; shades: every group of similar pixels. x and y are between 0 and 1.
  */
-export function dominantColor(rgba, w, h, { piece = false } = {}) {
+export function dominantColor(rgba, w, h, { piece = false, detail = false } = {}) {
   const lab = [];
   for (let i = 0; i < w * h; i++) lab.push(rgbToOklab(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]));
   const inBox = (i, f) => Math.abs((i % w) / w - 0.5) < f / 2 && Math.abs(Math.floor(i / w) / h - 0.5) < f / 2;
   let idx = [];
-  if (!piece) {
+  if (!piece && !detail) {
     const mask = garmentMask(lab, w, h);
     for (let i = 0; i < w * h; i++) if (!mask[i]) idx.push(i);
     // White on white, or a garment that fills the frame: the garment was taken for background.
     if (idx.length < w * h * 0.1) idx = [];
   }
   if (!idx.length) {
-    idx = [];
-    for (let i = 0; i < w * h; i++) if (inBox(i, piece ? 0.55 : 0.5)) idx.push(i);
+    for (let i = 0; i < w * h; i++) if (inBox(i, detail ? 0.9 : piece ? 0.55 : 0.5)) idx.push(i);
   }
-  const clusters = kmeans(idx.map(i => ({ p: lab[i], i, w: inBox(i, 0.5) ? 4 : 1 })), 5);
+  const clusters = kmeans(idx.map(i => ({ p: lab[i], i, w: detail || !inBox(i, 0.5) ? 1 : 4 })), detail ? 6 : 5);
+  const total = clusters.reduce((s, c) => s + c.n, 0);
+  const placed = [];
+  const shades = clusters.sort((a, b) => b.n - a.n).map(c => {
+    const rgb = [0, 0, 0];
+    for (const { i } of c.items) for (let k = 0; k < 3; k++) rgb[k] += rgba[i * 4 + k] / c.items.length;
+    // Marker: a pixel close to the average shade, near the center but not on top of another marker.
+    let at = c.items[0].i, best = Infinity;
+    for (const { i, p } of c.items) {
+      const x = (i % w + 0.5) / w - 0.5, y = (Math.floor(i / w) + 0.5) / h - 0.5;
+      const d = dist(p, c.c) + 0.04 * Math.hypot(x, y) + placed.reduce((s, q) => s + Math.max(0, 0.2 - Math.hypot(x - q[0], y - q[1])), 0);
+      if (d < best) { best = d; at = i; }
+    }
+    placed.push([(at % w + 0.5) / w - 0.5, (Math.floor(at / w) + 0.5) / h - 0.5]);
+    return {
+      name: colorName(c.c), hex: rgbToHex(rgb), share: +(c.n / total).toFixed(3),
+      x: +((at % w + 0.5) / w).toFixed(3), y: +((Math.floor(at / w) + 0.5) / h).toFixed(3),
+    };
+  });
+  const colors = groupShades(shades).filter((c, i) => !i || c.share > (detail ? 0.15 : 0.22)).slice(0, 3);
+  return { main: colors[0].name, swatch: colors[0].hex, others: colors.slice(1).map(c => c.name), colors, shades };
+}
+
+/** One color for each name, with its most common shade. */
+export function groupShades(shades) {
   const names = new Map();
-  let total = 0;
-  for (const c of clusters) {
-    const name = colorName(c.c);
-    const e = names.get(name) || { n: 0, top: null };
-    e.n += c.n; total += c.n;
-    if (!e.top || c.n > e.top.n) e.top = c;
-    names.set(name, e);
+  for (const s of [...shades].sort((a, b) => b.share - a.share)) {
+    const e = names.get(s.name);
+    if (e) e.share += s.share; else names.set(s.name, { ...s });
   }
-  const sorted = [...names].sort((a, b) => b[1].n - a[1].n);
-  const [main, e] = sorted[0];
-  // Swatch: the real average color, not a fixed one.
-  const rgb = [0, 0, 0];
-  for (const { i } of e.top.items) for (let k = 0; k < 3; k++) rgb[k] += rgba[i * 4 + k];
-  const swatch = `rgb(${rgb.map(v => Math.round(v / e.top.items.length)).join(',')})`;
-  return {
-    main, swatch, share: e.n / total,
-    others: sorted.slice(1).filter(([, x]) => x.n / total > 0.22).map(([name]) => name).slice(0, 2),
-  };
+  return [...names.values()].sort((a, b) => b.share - a.share);
+}
+
+const lin = v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const unlin = v => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+/** Removes the light of the room, as measured by matchColors. */
+export const relight = (rgb, gain) => gain ? rgb.map((v, k) => unlin(Math.min(1, lin(v) * gain[k]))) : rgb;
+const hue = ([, a, b]) => Math.atan2(b, a) * 180 / Math.PI;
+const NEUTRAL = new Set(['Nero', 'Grigio', 'Bianco']);
+
+/**
+ * Finds in the photos the shades of the colors the user named.
+ * If white is one of them, the lightest neutral shade must be that white: the difference is the light of the room,
+ * and it is removed from the other colors too.
+ * @param {{name:string, tone:string|null}[]} wanted
+ * @param {object[]} shades from dominantColor, in any number of photos
+ * @returns {object[]} same order as wanted; source: 'foto' or 'standard'
+ */
+export function matchColors(wanted, shades) {
+  const all = shades.map(s => ({ ...s, rgb: hexToRgb(s.hex) }));
+  let white = null, gain = null;
+  if (wanted.some(w => w.name === 'Bianco')) {
+    white = all.map(s => ({ s, lab: rgbToOklab(...s.rgb) })).filter(({ lab }) => Math.hypot(lab[1], lab[2]) < 0.05 && lab[0] > 0.45)
+      .sort((a, b) => b.lab[0] - a.lab[0])[0]?.s ?? null;
+    if (white) {
+      gain = white.rgb.map(v => Math.max(1, lin(244) / Math.max(0.01, lin(v))));
+      for (const s of all) s.rgb = relight(s.rgb, gain);
+    }
+  }
+  const used = new Set();
+  return wanted.map(({ name, tone }) => {
+    const target = rgbToOklab(...hexToRgb(PALETTE[name]));
+    let best = null, score = Infinity;
+    for (const s of all) {
+      if (used.has(s) || (s === white && name !== 'Bianco')) continue;
+      const lab = rgbToOklab(...s.rgb), same = colorName(lab) === name;
+      const dh = Math.abs(((hue(lab) - hue(target) + 540) % 360) - 180);
+      const near = !NEUTRAL.has(name) && dh < 32 && Math.hypot(lab[1], lab[2]) > 0.025;
+      if (!same && !near && !(s === white && name === 'Bianco')) continue;
+      const d = (s === white && name === 'Bianco' ? -1 : 0) + (same ? 0 : 0.3) + dist(lab, target) - s.share * 0.2;
+      if (d < score) { score = d; best = s; }
+    }
+    if (!best) {
+      const k = tone === 'chiaro' ? 0.45 : tone === 'scuro' ? -0.4 : 0;
+      return { name, hex: rgbToHex(hexToRgb(PALETTE[name]).map(v => k > 0 ? v + (255 - v) * k : v * (1 + k))), source: 'standard' };
+    }
+    used.add(best);
+    return { name, hex: rgbToHex(best.rgb), x: best.x, y: best.y, photo: best.photo, source: 'foto', ...(gain && { gain }) };
+  });
 }
 
 function kmeans(points, k) {

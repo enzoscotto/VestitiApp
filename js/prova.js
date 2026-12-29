@@ -1,11 +1,12 @@
 // Fase 0: prova dei modelli sul telefono. Un modello alla volta, una foto alla volta.
 import { MODELS, CACHE, modelUrl } from './models.js';
-import { loadPhoto, pixels, garmentInput, outfitInput, thumbnail, release } from './image.js';
+import { loadPhoto, pixels, garmentInput, outfitInput, thumbnail, photoBlob, release } from './image.js';
 import { dominantColor } from './color.js';
 import { decodeLabels, classify, detectPieces } from './recognize.js';
+import { el, icon, capoCard, upgrade, judge, reportLine } from './capo.js';
+import { putPhoto, getPhoto, deletePhoto, clearPhotos } from './photos.js';
 
 const $ = id => document.getElementById(id);
-const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem('vestiti-prova-' + k)) ?? d; } catch { return d; } };
 const save = (k, v) => {
   try { localStorage.setItem('vestiti-prova-' + k, JSON.stringify(v)); }
@@ -21,6 +22,7 @@ const BUILDS = { semplice: 'processore', jspi: 'scheda grafica', asyncify: 'sche
 const settings = read('impostazioni', { mode: 'capi', engine: 'cpu', dtype: 'q8' });
 if (!VARIANTS[settings.engine]?.[settings.dtype]) Object.assign(settings, { engine: 'cpu', dtype: 'q8' });
 const results = read('risultati', { capi: [], outfit: [] });
+results.capi = results.capi.map(upgrade);
 const closures = read('chiusure', []);
 const streak = read('fila', { capi: 0, outfit: 0 });
 const loads = read('caricamenti', []);
@@ -82,7 +84,7 @@ function unload() {
 
 async function loadModel() {
   const model = MODELS[settings.mode];
-  labels ||= decodeLabels(await fetch('data/labels.json').then(r => { if (!r.ok) throw new Error('Manca il file data/labels.json'); return r.json(); }));
+  await loadLabels();
   const cached = await isCached(model, settings.dtype);
   mark('caricamento del modello');
   worker = new Worker('js/worker.js', { type: 'module' });
@@ -92,6 +94,10 @@ async function loadModel() {
   loads.push({ mode: settings.mode, engine: settings.engine, dtype: settings.dtype, build: result.build, cached, ms: Math.round(ms) });
   save('caricamenti', loads.slice(-20));
   navigator.storage?.persist?.().catch(() => {});
+}
+
+async function loadLabels() {
+  labels ||= decodeLabels(await fetch('data/labels.json').then(r => { if (!r.ok) throw new Error('Manca il file data/labels.json'); return r.json(); }));
 }
 
 async function isCached(model, dtype) {
@@ -107,18 +113,62 @@ async function analyze(file) {
   const prep = performance.now() - t0;
   const { result, ms } = await call({ type: 'run', ...input }, [input.data.buffer]);
   const t1 = performance.now();
-  const color = (box) => { const p = pixels(canvas, 160, box); return dominantColor(p.data, p.w, p.h, { piece: !!box }); };
-  const r = { id: Date.now(), original, engine: settings.engine, dtype: settings.dtype, build: ready.build, ms: Math.round(ms), ok: {} };
-  if (capi) Object.assign(r, classify(result.embedding, labels), { color: color() });
-  else {
+  const color = box => { const p = pixels(canvas, 160, box); return dominantColor(p.data, p.w, p.h, { piece: !!box }); };
+  const short = ({ main, swatch, others }) => ({ main, swatch, others });
+  const r = { id: Date.now(), original, engine: settings.engine, dtype: settings.dtype, build: ready.build, ms: Math.round(ms) };
+  if (capi) {
+    const c = classify(result.embedding, labels), { colors, shades } = color(), id = `${r.id}-0`;
+    await putPhoto(id, await photoBlob(canvas));
+    Object.assign(r, { auto: { category: c.categoria, pattern: c.fantasia, style: c.stile }, photos: [{ id, detail: false, colors, shades }], text: '', manual: {}, confirmed: false });
+  } else {
+    r.ok = {};
     r.pieces = detectPieces(result.logits, result.boxes, result.queries, result.classes)
-      .map(p => ({ name: p.name, score: p.score, sure: p.sure, box: p.box.map(v => +v.toFixed(3)), color: color(p.box) }));
+      .map(p => ({ name: p.name, score: p.score, sure: p.sure, box: p.box.map(v => +v.toFixed(3)), color: short(color(p.box)) }));
     r.missed = 0;
   }
   r.other = Math.round(prep + performance.now() - t1);
   r.thumb = thumbnail(canvas, capi ? 240 : 360);
   release(canvas);
   return r;
+}
+
+/** Close-up of a garment already in the list: gives the colors, and the pattern if the model is loaded. */
+async function addDetail(r, file) {
+  if (busy) return false;
+  let ok = false;
+  await guarded(async () => {
+    $('status').textContent = 'Lettura del dettaglio…';
+    const { canvas } = await loadPhoto(file);
+    const p = pixels(canvas, 200), { colors, shades } = dominantColor(p.data, p.w, p.h, { detail: true });
+    const photo = { id: `${r.id}-${Date.now()}`, detail: true, colors, shades };
+    if (ready?.done && settings.mode === 'capi') {
+      mark('analisi di un dettaglio');
+      const input = garmentInput(canvas);
+      const { result } = await call({ type: 'run', ...input }, [input.data.buffer]);
+      photo.pattern = classify(result.embedding, labels).fantasia[0];
+    }
+    await putPhoto(photo.id, await photoBlob(canvas));
+    release(canvas);
+    r.photos.push(photo);
+    save('risultati', results);
+    $('status').textContent = 'Dettaglio aggiunto.';
+    ok = true;
+  });
+  return ok;
+}
+
+/** The photo as an address for <img>. Results of the first version only have the small copy. */
+const urls = new Map();
+async function photoUrl(r, i) {
+  const { id } = r.photos[i];
+  if (!id) return r.thumb;
+  if (!urls.has(id)) {
+    const blob = await getPhoto(id).catch(() => null);
+    if (!blob) return r.thumb;
+    if (urls.size > 12) { const [k, u] = urls.entries().next().value; URL.revokeObjectURL(u); urls.delete(k); }
+    urls.set(id, URL.createObjectURL(blob));
+  }
+  return urls.get(id);
 }
 
 async function go() {
@@ -147,12 +197,14 @@ async function analyzeAll(files) {
         results[settings.mode].unshift(r);
         streak[settings.mode]++;
         save('risultati', results); save('fila', streak);
-        $('results').prepend(card(r));
+        const c = card(r);
+        $('results').prepend(c);
+        if (files.length === 1 && settings.mode === 'capi') c.open = true;
         renderScore();
         done++;
       } catch (e) { failed.push(`${file.name}: ${e.message}`); }
     }
-    $('status').textContent = `${stopped ? 'Interrotto. ' : ''}Foto analizzate: ${done}. Lascia la pagina aperta per un minuto, poi segna giusto o sbagliato.`;
+    $('status').textContent = `${stopped ? 'Interrotto. ' : ''}Foto analizzate: ${done}. Lascia la pagina aperta per un minuto, poi ${settings.mode === 'capi' ? 'apri ogni capo, correggi e conferma' : 'segna giusto o sbagliato'}.`;
     if (failed.length) showError(`Foto non analizzate: ${failed.length}. ${failed.join('; ')}`);
   });
 }
@@ -165,10 +217,9 @@ async function guarded(work, loading = false) {
   const lock = await navigator.wakeLock?.request('screen').catch(() => null);
   try {
     await work();
-    lastWork = Date.now();
-    mark('attesa');
+    if (ready?.done) { lastWork = Date.now(); mark('attesa'); }
   } catch (e) {
-    if (loading) unload(); else mark('attesa');
+    if (loading) unload(); else if (ready?.done) mark('attesa');
     $('status').textContent = '';
     showError(`Non riuscito: ${e.message}`);
   }
@@ -180,14 +231,6 @@ async function guarded(work, loading = false) {
 function showError(text) { $('error').textContent = text; $('error').hidden = false; }
 
 /* ---- Risultati ---- */
-const ICON = { yes: 'M4 12.5l5 5L20 6.5', no: 'M6 6l12 12M18 6L6 18', minus: 'M5 12h14', plus: 'M5 12h14M12 5v14' };
-function icon(name) {
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(s.namespaceURI, 'path');
-  p.setAttribute('d', ICON[name]); s.append(p);
-  return s;
-}
 function changed() { save('risultati', results); renderScore(); }
 
 /** Una riga con risposta e pulsanti giusto / sbagliato. */
@@ -208,43 +251,37 @@ const pct = p => Math.round(p * 100) + '%';
 const colorText = c => c.main + (c.others.length ? ` con ${c.others.join(' e ').toLowerCase()}` : '');
 
 function card(r) {
-  const capi = !r.pieces;
+  if (!r.pieces) return capoCard(r, {
+    labels: { category: labels.groups.categoria.map(l => l.name), pattern: labels.groups.fantasia.map(l => l.name) },
+    photoUrl, addDetail, changed,
+    remove(x) { results.capi = results.capi.filter(y => y !== x); x.photos.forEach(p => p.id && deletePhoto(p.id).catch(() => {})); changed(); },
+  });
   const photo = el('div', { className: 'photo' }, el('img', { src: r.thumb, alt: '' }));
   const info = el('div', { className: 'info' });
-  if (capi) {
-    const [c, ...alt] = r.categoria;
-    info.append(
-      ask(r, 'categoria', 'Categoria', el('div', {}, el('h2', { textContent: c.name }),
-        el('p', { className: 'small', textContent: `${c.p < 0.5 ? 'Non sicuro. ' : ''}${[c, ...alt].map(x => `${x.name} ${pct(x.p)}`).join(', ')}` }))),
-      ask(r, 'colore', 'Colore', el('div', {}, swatch(r.color), colorText(r.color))),
-      el('p', { className: 'small', textContent: `Fantasia: ${r.fantasia[0].name} ${pct(r.fantasia[0].p)}. Stile: ${r.stile[0].name} ${pct(r.stile[0].p)}.` }));
-  } else {
-    if (!r.pieces.length) info.append(el('p', { textContent: 'Nessun capo trovato.' }));
-    r.pieces.forEach((p, i) => {
-      const f = el('i', {}, el('b', { textContent: i + 1 }));
-      const [x0, y0, x1, y1] = p.box;
-      Object.assign(f.style, { left: x0 * 100 + '%', top: y0 * 100 + '%', width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%' });
-      photo.append(f);
-      info.append(ask(r, i, `Capo ${i + 1}, ${p.name}`, el('div', {},
-        el('div', { textContent: `${i + 1}. ${p.sure ? '' : 'Forse: '}${p.name}` }),
-        el('p', { className: 'small' }, swatch(p.color), `${colorText(p.color)}, sicurezza ${pct(p.score)}`))));
-    });
-    const n = el('span', { className: 'count', textContent: r.missed });
-    const step = d => () => { r.missed = Math.max(0, r.missed + d); n.textContent = r.missed; changed(); };
-    info.append(el('div', { className: 'ask' }, el('div', { textContent: 'Capi non trovati' }), el('div', { className: 'v' },
-      el('button', { type: 'button', ariaLabel: 'Un capo non trovato in meno', onclick: step(-1) }, icon('minus')), n,
-      el('button', { type: 'button', ariaLabel: 'Un capo non trovato in più', onclick: step(1) }, icon('plus')))));
-  }
+  if (!r.pieces.length) info.append(el('p', { textContent: 'Nessun capo trovato.' }));
+  r.pieces.forEach((p, i) => {
+    const f = el('i', {}, el('b', { textContent: i + 1 }));
+    const [x0, y0, x1, y1] = p.box;
+    Object.assign(f.style, { left: x0 * 100 + '%', top: y0 * 100 + '%', width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%' });
+    photo.append(f);
+    info.append(ask(r, i, `Capo ${i + 1}, ${p.name}`, el('div', {},
+      el('div', { textContent: `${i + 1}. ${p.sure ? '' : 'Forse: '}${p.name}` }),
+      el('p', { className: 'small' }, swatch(p.color), `${colorText(p.color)}, sicurezza ${pct(p.score)}`))));
+  });
+  const n = el('span', { className: 'count', textContent: r.missed });
+  const step = d => () => { r.missed = Math.max(0, r.missed + d); n.textContent = r.missed; changed(); };
+  info.append(el('div', { className: 'ask' }, el('div', { textContent: 'Capi non trovati' }), el('div', { className: 'v' },
+    el('button', { type: 'button', ariaLabel: 'Un capo non trovato in meno', onclick: step(-1) }, icon('minus')), n,
+    el('button', { type: 'button', ariaLabel: 'Un capo non trovato in più', onclick: step(1) }, icon('plus')))));
   info.append(el('p', { className: 'small', textContent: `Modello ${secs(r.ms)}, resto ${secs(r.other)}. Originale ${r.original}.` }));
-  return el('article', { className: capi ? '' : 'outfit' }, photo, info);
+  return el('article', { className: 'outfit' }, photo, info);
 }
 
 function score(mode) {
   const list = results[mode];
   if (mode === 'capi') {
-    const seen = list.filter(r => r.ok.categoria !== undefined && r.ok.colore !== undefined);
-    const n = f => seen.filter(f).length;
-    return { total: list.length, seen: seen.length, both: n(r => r.ok.categoria && r.ok.colore), category: n(r => r.ok.categoria), color: n(r => r.ok.colore) };
+    const seen = list.filter(r => r.confirmed).map(judge), n = k => seen.filter(j => j[k]).length;
+    return { total: list.length, seen: seen.length, both: seen.filter(j => j.category && j.color).length, category: n('category'), color: n('color'), detail: n('detail'), detailed: seen.filter(j => j.detail !== null).length, byHand: n('byHand') };
   }
   // Conta solo gli outfit in cui ogni capo proposto è stato giudicato.
   const seen = list.filter(r => r.pieces.every((_, i) => r.ok[i] !== undefined) && (r.pieces.length || r.missed));
@@ -259,8 +296,10 @@ function rows(mode) {
   const s = score(mode), list = results[mode];
   const out = [['Foto di fila senza chiusure', `${streak[mode]} (obiettivo ${mode === 'capi' ? 20 : 10})`]];
   if (mode === 'capi') out.push(
-    ['Categoria e colore giusti', `${s.both} su ${s.seen} (obiettivo 16 su 20)`],
-    ['Solo categoria', `${s.category} su ${s.seen}`], ['Solo colore', `${s.color} su ${s.seen}`]);
+    ['Capi confermati', `${s.seen} su ${s.total}`],
+    ['Tipo e colore giusti da soli', `${s.both} su ${s.seen} (obiettivo 16 su 20)`],
+    ['Solo tipo', `${s.category} su ${s.seen}`], ['Solo colore, dalla foto', `${s.color} su ${s.seen}`],
+    ['Solo colore, con i dettagli', `${s.detail} su ${s.detailed}`], ['Colori ritoccati a mano', `${s.byHand} su ${s.seen}`]);
   else out.push(
     ['Capi trovati bene', `${s.right} su ${s.right + s.wrong + s.missed} (obiettivo 8 su 10)`],
     ['Sbagliati, non trovati', `${s.wrong}, ${s.missed}`], ['Outfit giudicati', `${s.seen} su ${s.total}`]);
@@ -271,6 +310,8 @@ function rows(mode) {
 function renderScore() {
   const list = rows(settings.mode);
   if (lastWork && !busy) list.push(['Aperta dopo l’ultimo lavoro', `${Math.round((Date.now() - lastWork) / 1000)} s`]);
+  const s = score(settings.mode);
+  $('brief').textContent = settings.mode === 'capi' ? `${s.seen} confermati su ${s.total}` : `${s.seen} giudicati su ${s.total}`;
   $('score').replaceChildren(...list.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
 }
 
@@ -281,7 +322,7 @@ function report() {
     for (const r of results[mode]) {
       const v = k => r.ok[k] === undefined ? '?' : r.ok[k] ? 'ok' : 'NO';
       lines.push(`- ${r.engine}/${r.dtype} ${r.ms}+${r.other} ms; ` + (mode === 'capi'
-        ? `${r.categoria[0].name} ${pct(r.categoria[0].p)} ${v('categoria')}; ${colorText(r.color)} ${v('colore')}`
+        ? reportLine(r)
         : r.pieces.map((p, i) => `${p.name} ${pct(p.score)} ${v(i)}`).join(', ') + `; non trovati ${r.missed}`));
     }
   }
@@ -292,7 +333,7 @@ function report() {
 
 /* ---- Interfaccia ---- */
 const INTRO = {
-  capi: 'Riconosce categoria, colore, fantasia e stile di un capo. Scegli 20 foto, ognuna con un solo capo.',
+  capi: 'Scegli una foto intera per ogni capo, anche più capi insieme. Poi apri il capo e, se serve, aggiungi un dettaglio da vicino o scrivi com’è fatto.',
   outfit: 'Divide un outfit nei singoli capi. Scegli 10 foto, di cui almeno 5 con una giacca aperta sopra una maglia.',
 };
 async function refresh() {
@@ -311,7 +352,7 @@ async function refresh() {
   const e = await navigator.storage?.estimate?.().catch(() => null);
   $('storage').textContent = e ? `Spazio usato da questo sito: ${Math.round(e.usage / 1e6)} MB.` : '';
 }
-const renderResults = () => $('results').replaceChildren(...results[settings.mode].map(card));
+const renderResults = () => labels && $('results').replaceChildren(...results[settings.mode].map(card));
 
 function change(patch) {
   if (busy) return;
@@ -339,7 +380,7 @@ $('copy').onclick = async () => {
 };
 $('wipeResults').onclick = () => {
   if (!confirm('Cancellare tutti i risultati, i giudizi e le chiusure segnate? Le foto nella galleria restano.')) return;
-  results.capi = []; results.outfit = []; closures.length = loads.length = 0; streak.capi = streak.outfit = 0;
+  results.capi = []; results.outfit = []; clearPhotos().catch(() => {}); closures.length = loads.length = 0; streak.capi = streak.outfit = 0;
   save('risultati', results); save('chiusure', closures); save('fila', streak); save('caricamenti', loads);
   $('crash').hidden = $('report').hidden = true;
   renderScore(); renderResults();
@@ -351,5 +392,6 @@ $('wipeModels').onclick = async () => {
   $('status').textContent = 'Modelli cancellati.';
   refresh();
 };
-refresh(); renderResults();
+refresh();
+loadLabels().then(renderResults, e => showError(e.message));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
