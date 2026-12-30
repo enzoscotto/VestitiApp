@@ -1,6 +1,6 @@
 // Service worker: la pagina si apre anche offline. Incrementa VERSION a ogni aggiornamento dei file.
-const VERSION = 'vestiti-v2';
-const FILES = ['./', 'index.html', 'style.css', 'js/prova.js', 'js/worker.js', 'js/models.js', 'js/image.js', 'js/color.js', 'js/recognize.js', 'js/describe.js', 'js/photos.js', 'js/capo.js', 'js/vendor/transformers.min.js', 'data/labels.json'];
+const VERSION = 'vestiti-v3';
+const FILES = ['./', 'index.html', 'prova.html', 'style.css', 'app.css', 'manifest.webmanifest', 'js/capo.js', 'js/color.js', 'js/db.js', 'js/describe.js', 'js/image.js', 'js/main.js', 'js/models.js', 'js/photos.js', 'js/prova.js', 'js/recognize.js', 'js/recognizer.js', 'js/sync.js', 'js/worker.js', 'js/vendor/transformers.min.js', 'data/labels.json', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 // Cancella solo le proprie versioni vecchie: mai i modelli (vestiti-modelli) né le cache dell'app spese.

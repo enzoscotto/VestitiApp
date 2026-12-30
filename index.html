@@ -4,61 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Vestiti">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#f1ece4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14100c" media="(prefers-color-scheme: dark)">
 <meta name="format-detection" content="telephone=no">
 <meta name="robots" content="noindex">
-<link rel="icon" href="data:,">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
-<title>Vestiti: prova dei modelli</title>
+<link rel="stylesheet" href="app.css">
+<title>Vestiti</title>
 </head>
 <body>
-<header>
-  <h1>Prova dei modelli</h1>
-  <p>Le foto restano su questo telefono: vengono analizzate qui e non sono inviate a nessuno.</p>
-</header>
-<main>
-  <div id="crash" class="notice" role="alert" hidden></div>
-  <div class="tabs" role="group" aria-label="Cosa provare">
-    <button type="button" data-mode="capi">Capi singoli</button>
-    <button type="button" data-mode="outfit">Outfit</button>
-  </div>
-  <p id="intro"></p>
-
-  <section class="run" aria-label="Analisi">
-    <button type="button" id="go" class="primary"></button>
-    <input type="file" id="files" accept="image/*" multiple hidden>
-    <progress id="bar" max="1" value="0" hidden></progress>
-    <p id="status" role="status"></p>
-    <button type="button" id="stop" class="quiet" hidden>Interrompi</button>
-    <p id="error" class="notice" role="alert" hidden></p>
-  </section>
-
-  <details class="box"><summary>Andamento della prova: <span id="brief"></span></summary><dl id="score"></dl></details>
-
-  <details id="settings" class="box">
-    <summary>Impostazioni della prova</summary>
-    <label>Dove gira il modello
-      <select id="engine">
-        <option value="cpu">Processore (consigliato)</option>
-        <option value="gpu">Scheda grafica (più veloce, meno stabile)</option>
-      </select>
-    </label>
-    <label>Versione del modello <select id="dtype"></select></label>
-    <p id="storage"></p>
-    <button type="button" id="wipeModels" class="quiet">Cancella i modelli scaricati</button>
-  </details>
-
-  <section aria-label="Risultati">
-    <div class="actions">
-      <button type="button" id="copy" class="quiet">Copia il riepilogo</button>
-      <button type="button" id="wipeResults" class="quiet">Azzera i risultati</button>
-    </div>
-    <textarea id="report" readonly rows="10" aria-label="Riepilogo da copiare" hidden></textarea>
-    <div id="results"></div>
-  </section>
-</main>
-<script type="module" src="js/prova.js"></script>
+<div id="app"></div>
+<p id="toast" role="status" hidden></p>
+<input type="file" id="files" accept="image/*" multiple hidden>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>
